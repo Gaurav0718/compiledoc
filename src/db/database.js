@@ -247,9 +247,9 @@ export async function getVisibleGroups(user) {
   if (online()) {
     const [{ data: owned }, { data: memberRows }] = await Promise.all([
       sb(s => s.from('groups').select('*').eq('owner_id', uid).order('created_at', { ascending: false })),
-      sb(s => s.from('members').select('group_id').eq('participant_id', pid)),
+      sb(s => s.from('members').select('group_id,active').eq('participant_id', pid)),
     ]);
-    const memberGids = [...new Set((memberRows || []).map(m => m.group_id))];
+    const memberGids = [...new Set((memberRows || []).filter(m => m.active !== false).map(m => m.group_id))];
     const { data: memberGroups } = memberGids.length
       ? await sb(s => s.from('groups').select('*').in('group_id', memberGids))
       : { data: [] };
@@ -260,7 +260,7 @@ export async function getVisibleGroups(user) {
 
     for (const g of all) await cache.groups.put(g).catch(() => {});
   } else {
-    all = await cache.groups.toArray().catch(() => {});
+    all = await cache.groups.toArray().catch(() => []);
   }
   return all
     .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
@@ -287,6 +287,8 @@ export async function addMember(group_id, uid, name, role = 'member', by = '', p
   // reactivates their old record instead of minting a duplicate — keeps
   // their name attached to their expense/settlement history intact.
   const existing = await getMembers(group_id);
+  if (existing.some(m => m.participant_id === pid && m.active !== false))
+    throw new Error(`${name} is already in this group`);
   const prior = existing.find(m => m.participant_id === pid && m.active === false);
   if (prior) {
     if (online()) {
@@ -388,15 +390,12 @@ export async function checkIsAdmin(group_id, user) {
   if (!user) return false;
   const group = await getGroup(group_id);
   const members = await getMembers(group_id);
-  const admins = members.filter(m => m.role === 'admin');
+  const admins = members.filter(m => m.role === 'admin' && m.active !== false);
   const uid = (user.user_id || user.uid || user.username || '').toLowerCase().trim();
 
   if ((group?.owner_id || '').toLowerCase() === uid) return true;   // owner is always admin
   if (admins.length === 0) return false;                            // no admins yet: owner-only, not everyone
-  if (admins.some(a => (a.participant_id || '').toLowerCase().trim() === uid)) return true;
-  const name = (user.display_name || user.displayName || '').toLowerCase().trim();
-  if (name && admins.some(a => (a.name || '').toLowerCase().trim() === name)) return true;
-  return false;
+  return admins.some(a => (a.participant_id || '').toLowerCase().trim() === uid);
 }
 
 // ─── EXPENSES ─────────────────────────────────────────────────────────────────
@@ -749,21 +748,26 @@ export async function setSetting(uid, key, value) {
 // ─── OFFLINE SYNC FLUSH ───────────────────────────────────────────────────────
 export async function flushSyncQueue() {
   if (!online()) return 0;
-  const items = await cache.sync_queue.toArray().catch(() => {});
+  const items = await cache.sync_queue.toArray().catch(() => []);
   let synced = 0;
   for (const item of items) {
     try {
       const data = JSON.parse(item.data);
+      let res = { error: null };
       if (item.op === 'insert') {
-        await sb(s => s.from(item.table).insert(data));
+        res = await sb(s => s.from(item.table).insert(data));
       } else if (item.op === 'update') {
         // Determine PK field: groups→group_id, members→member_id, etc.
         const pk = item.table.replace(/s$/, '') + '_id';
-        if (data[pk]) await sb(s => s.from(item.table).update(data).eq(pk, data[pk]));
+        if (data[pk]) res = await sb(s => s.from(item.table).update(data).eq(pk, data[pk]));
       } else if (item.op === 'delete') {
         const [k, v] = Object.entries(data)[0];
-        await sb(s => s.from(item.table).delete().eq(k, v));
+        res = await sb(s => s.from(item.table).delete().eq(k, v));
+      } else if (item.op === 'rename') {
+        res = await renameUserOnline(data.old_user_id, data.new_user_id);
       }
+      // Keep failed writes queued for the next attempt instead of dropping them.
+      if (res?.error) continue;
       await cache.sync_queue.delete(item.id).catch(() => {});
       synced++;
     } catch {}
@@ -808,6 +812,22 @@ export async function updateMemberName(member_id, name) {
   await cache.members.where('member_id').equals(member_id).modify({ name }).catch(() => {});
 }
 
+// groups.owner_id references users.user_id without ON UPDATE CASCADE, so the
+// PK can't be changed in place: create the new row, repoint groups/members,
+// then drop the old row.
+async function renameUserOnline(old_id, new_id) {
+  const { data: row, error: e1 } = await sb(s => s.from('users').select('*').eq('user_id', old_id).maybeSingle());
+  if (e1) return { error: e1 };
+  if (!row) return { error: null }; // already renamed
+  const { error: e2 } = await sb(s => s.from('users').insert({ ...row, user_id: new_id }));
+  if (e2) return { error: e2 };
+  const { error: e3 } = await sb(s => s.from('groups').update({ owner_id: new_id }).eq('owner_id', old_id));
+  if (e3) return { error: e3 };
+  const { error: e4 } = await sb(s => s.from('members').update({ participant_id: new_id }).eq('participant_id', old_id));
+  if (e4) return { error: e4 };
+  return sb(s => s.from('users').delete().eq('user_id', old_id));
+}
+
 // ─── CUSTOM USER ID ───────────────────────────────────────────────────────────
 // User can change their user_id. Updates: users table + all member.participant_id
 // across all their groups.
@@ -826,12 +846,8 @@ export async function changeUserId({ oldUserId, newUserId, pin }) {
     const { data: ex } = await sb(s => s.from('users').select('user_id').eq('user_id', new_id).maybeSingle());
     if (ex) throw new Error('This User ID is already taken. Choose another.');
 
-    // Update user record
-    await sb(s => s.from('users').update({ user_id: new_id }).eq('user_id', old_id));
-    // Update all member participant_id records
-    await sb(s => s.from('members').update({ participant_id: new_id }).eq('participant_id', old_id));
-    // Update all groups owned by this user
-    await sb(s => s.from('groups').update({ owner_id: new_id }).eq('owner_id', old_id));
+    const { error } = await renameUserOnline(old_id, new_id);
+    if (error) throw new Error(error.message || 'Could not change User ID. Try again.');
   } else {
     // Offline: check local cache
     const ex = await cache.users.get(new_id);

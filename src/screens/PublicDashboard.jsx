@@ -57,7 +57,10 @@ export default function PublicDashboard({ navigate, groupId }) {
   const isFamily = group?.type === 'family';
   const isSplitwise = group?.type === 'splitwise';
   const collectPct = tally.totalExpenses > 0 ? Math.min(100, (tally.totalCollected / tally.totalExpenses) * 100) : 100;
-  const perPerson = members?.length > 0 ? tally.totalExpenses / members.length : 0;
+  const activeCount = (members || []).filter(m => m.active !== false).length;
+  const perPerson = activeCount > 0 ? tally.totalExpenses / activeCount : 0;
+  // Collected/coverage only mean something where money is pooled up front.
+  const showCollected = isFamily || group?.mode === 'audit';
 
   // "Who owes whom" — a per-person debt concept, so it doesn't apply to
   // Family groups (pooled contributions vs spending, not individual debts).
@@ -119,6 +122,7 @@ export default function PublicDashboard({ navigate, groupId }) {
               )}
             </div>
           </div>
+          {showCollected && <>
           <div className="tally-rows">
             <div className="tally-row">
               <span className="tally-label">💰 Total Collected</span>
@@ -135,6 +139,7 @@ export default function PublicDashboard({ navigate, groupId }) {
               <div className="tally-bar-fill" style={{ width:`${collectPct}%`, background: collectPct>=100?'var(--green)':collectPct>=75?'var(--accent)':'var(--red)' }}/>
             </div>
           </div>
+          </>}
         </div>
 
         {/* WHO OWES WHOM */}

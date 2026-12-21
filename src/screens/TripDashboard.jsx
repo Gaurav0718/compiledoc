@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { getGroupData, addExpense, addCollection, updateExpense, deleteExpense, checkIsAdmin } from '../db/database';
-import { calculateBalances, getCategoryTotals } from '../logic/calculations';
+import { calculateBalances, getCategoryTotals, getFamilyTally } from '../logic/calculations';
 import { exportXLSX, exportPDF } from '../logic/export';
 import { Header, fmt, fmtDate, PaymentBadge, EmptyState } from '../components/ui';
 import TransactionForm from '../components/TransactionForm';
@@ -52,6 +52,19 @@ export default function TripDashboard({ navigate, groupId }) {
     })();
   };
 
+  const handleSaveCollection = (vals) => {
+    setSheet(null);
+    (async () => {
+      try {
+        await addCollection({ group_id:groupId, uid:user.uid, by:user.displayName, ...vals });
+        sounds.success();
+      } catch (e) {
+        alert(`Couldn't save: ${e.message || 'check your connection and try again'}`);
+      }
+      load();
+    })();
+  };
+
   const handleDeleteExpense = async (id) => {
     if (!confirm('Delete expense?')) return;
     await deleteExpense(id, groupId, user.uid, user.displayName);
@@ -74,7 +87,9 @@ export default function TripDashboard({ navigate, groupId }) {
   const activeMembers = members.filter(m => m.active !== false);
   const totalSpent = expenses.reduce((s,e)=>s+e.amount,0);
   const perPerson  = activeMembers.length>0 ? totalSpent/activeMembers.length : 0;
-  const tally = { totalCollected: totalSpent, totalExpenses: totalSpent, balance: 0, isDeficit:false,isSurplus:false,isBalanced:true };
+  const tally = group?.mode === 'audit'
+    ? getFamilyTally(data.collections, expenses)
+    : { totalCollected: 0, totalExpenses: totalSpent, balance: 0, isDeficit:false, isSurplus:false, isBalanced:true };
 
   return (
     <div className="screen">
@@ -136,12 +151,13 @@ export default function TripDashboard({ navigate, groupId }) {
           </div>
         )}
 
-        <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr 1fr 1fr', gap:8 }}>
+        <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit, minmax(64px, 1fr))', gap:8 }}>
           {[
+            ...(group?.mode==='audit' ? [{ icon:'💰', label:'Collections', s:'collectionList' }] : []),
             { icon:'🧾', label:'Expenses', s:'expenseList' },
             { icon:'💸', label:'Settle',   s:'settlement' },
             { icon:'📊', label:'Activity', s:'activityLog' },
-            { icon:'🛡️', label:'Admin',    s:'adminPanel' },
+            ...(isAdmin ? [{ icon:'🛡️', label:'Admin', s:'adminPanel' }] : []),
           ].map(b=>(
             <button key={b.s} className="btn btn-secondary" style={{ flexDirection:'column', gap:4, height:54, fontSize:11, padding:'6px 4px' }}
               onClick={() => navigate(b.s, { groupId })}>
@@ -165,7 +181,7 @@ export default function TripDashboard({ navigate, groupId }) {
               <div className="entry-amount text-accent">{fmt(e.amount)}</div>
               {isAdmin && (
                 <>
-                  <button className="action-btn edit" onClick={() => setSheet({item:e})}><Pencil size={13}/></button>
+                  <button className="action-btn edit" onClick={() => setSheet({ item: { ...e, splits: data.splitsMap?.[e.id] || [] } })}><Pencil size={13}/></button>
                   <button className="action-btn del"  onClick={() => handleDeleteExpense(e.id)}><Trash2 size={13}/></button>
                 </>
               )}
@@ -175,6 +191,17 @@ export default function TripDashboard({ navigate, groupId }) {
 
         {expenses.length===0 && <EmptyState icon="✈️" title="No expenses yet" sub="Start adding trip expenses" />}
       </div>
+
+      {sheet === 'col' && (
+        <div className="modal-overlay" onClick={e=>e.target===e.currentTarget&&setSheet(null)}>
+          <div className="modal">
+            <div className="modal-handle"/>
+            <div className="modal-title">+ Add Collection</div>
+            <TransactionForm type="collection" groupType="trip" members={members.filter(m => m.active !== false)}
+              onSave={handleSaveCollection} onCancel={() => setSheet(null)} />
+          </div>
+        </div>
+      )}
 
       {(sheet === 'new' || sheet?.item) && (
         <div className="modal-overlay" onClick={e=>e.target===e.currentTarget&&setSheet(null)}>

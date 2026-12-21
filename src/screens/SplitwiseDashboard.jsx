@@ -202,8 +202,8 @@ export default function SplitwiseDashboard({ navigate, groupId }) {
         ) : (
           <div className="card" style={{ padding:'4px 18px' }}>
             {settleTxns.map((s, i) => {
-              const fromM = members.find(m => m.name === s.from);
-              const toM   = members.find(m => m.name === s.to);
+              const fromM = memberMap[s.fromId];
+              const toM   = memberMap[s.toId];
               return (
                 <div key={i} style={{ display:'flex', alignItems:'center', gap:10, padding:'11px 0', borderBottom: i<settleTxns.length-1 ? '1px solid var(--border)' : 'none' }}>
                   <div style={{ flex:1, fontSize:13 }}>

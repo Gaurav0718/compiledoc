@@ -74,13 +74,18 @@ export async function exportXLSX(groupName, collections, expenses, tally, member
   XLSX.writeFile(wb, `${groupName.replace(/\s+/g,'_')}_CompileDoc.xlsx`);
 }
 
+// The report is written into a same-origin window, so any user-entered text
+// (group/member names, notes) must be escaped or it runs as live HTML/script.
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, ch => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[ch]));
+
 export function exportPDF(groupName, collections, expenses, tally, members, settlements) {
+  const hasCollections = collections.length > 0;
   const fmt = (n) => `Rs. ${Number(n).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
   const date = fmtPDF(new Date().toISOString().split('T')[0]) + ' ' + new Date().toLocaleTimeString('en-IN', {hour:'2-digit',minute:'2-digit'});
   const win = window.open('', '_blank');
   if (!win) return;
   win.document.write(`<!DOCTYPE html><html><head>
-    <title>${groupName} – CompileDoc Report</title>
+    <title>${esc(groupName)} – CompileDoc Report</title>
     <style>
       body{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display',sans-serif;font-size:13px;padding:32px;color:#111;line-height:1.6}
       h1{font-size:22px;font-weight:700;margin-bottom:4px}
@@ -99,25 +104,27 @@ export function exportPDF(groupName, collections, expenses, tally, members, sett
       @media print{body{padding:16px}}
     </style></head><body>
     <h1>CompileDoc – Financial Report</h1>
-    <div class="meta">Group: <strong>${groupName}</strong> | Generated: ${date}</div>
-    <div class="summary">
+    <div class="meta">Group: <strong>${esc(groupName)}</strong> | Generated: ${date}</div>
+    ${hasCollections ? `<div class="summary">
       <div class="box"><div class="label">Total Collected</div><div class="value">${fmt(tally.totalCollected)}</div></div>
       <div class="box"><div class="label">Total Expenses</div><div class="value">${fmt(tally.totalExpenses)}</div></div>
       <div class="box"><div class="label">Balance</div><div class="value ${tally.isDeficit?'deficit':'surplus'}">${fmt(Math.abs(tally.balance))} ${tally.isDeficit?'▼ Deficit':'▲ Surplus'}</div></div>
     </div>
     <h2>Collections (${collections.length} entries)</h2>
     <table><tr><th>#</th><th>Contributor</th><th>Payment</th><th>Notes</th><th class="amount">Amount</th><th>Date</th></tr>
-    ${collections.map((c,i)=>`<tr><td>${i+1}</td><td>${c.member_name}</td><td>${c.payment_mode||'Cash'}</td><td>${c.notes||'—'}</td><td class="amount">${fmt(c.amount)}</td><td style="white-space:nowrap">${fmtPDF(c.date)}</td></tr>`).join('')}
-    <tr class="total-row"><td colspan="4">TOTAL</td><td class="amount">${fmt(tally.totalCollected)}</td><td></td></tr></table>
+    ${collections.map((c,i)=>`<tr><td>${i+1}</td><td>${esc(c.member_name)}</td><td>${esc(c.payment_mode||'Cash')}</td><td>${esc(c.notes||'—')}</td><td class="amount">${fmt(c.amount)}</td><td style="white-space:nowrap">${fmtPDF(c.date)}</td></tr>`).join('')}
+    <tr class="total-row"><td colspan="4">TOTAL</td><td class="amount">${fmt(tally.totalCollected)}</td><td></td></tr></table>` : `<div class="summary">
+      <div class="box"><div class="label">Total Expenses</div><div class="value">${fmt(tally.totalExpenses)}</div></div>
+    </div>`}
     <h2>Expenses (${expenses.length} entries)</h2>
     <table><tr><th>#</th><th>Category</th><th>Payment</th><th>Description</th><th class="amount">Amount</th><th>Date</th></tr>
-    ${expenses.map((e,i)=>`<tr><td>${i+1}</td><td>${e.category}</td><td>${e.payment_mode||'Cash'}</td><td>${e.notes||'—'}</td><td class="amount">${fmt(e.amount)}</td><td style="white-space:nowrap">${fmtPDF(e.date)}</td></tr>`).join('')}
-    <tr class="total-row"><td colspan="3">TOTAL</td><td class="amount" colspan="2">${fmt(tally.totalExpenses)}</td><td></td></tr></table>
+    ${expenses.map((e,i)=>`<tr><td>${i+1}</td><td>${esc(e.category)}</td><td>${esc(e.payment_mode||'Cash')}</td><td>${esc(e.notes||'—')}</td><td class="amount">${fmt(e.amount)}</td><td style="white-space:nowrap">${fmtPDF(e.date)}</td></tr>`).join('')}
+    <tr class="total-row"><td colspan="4">TOTAL</td><td class="amount">${fmt(tally.totalExpenses)}</td><td></td></tr></table>
     ${settlements?.length ? (() => {
       const nameOf = (id) => members?.find(m=>m.id===id)?.name || id;
       return `<h2>Settlements (${settlements.length} entries)</h2>
       <table><tr><th>#</th><th>From</th><th>To</th><th>Notes</th><th class="amount">Amount</th><th>Date</th></tr>
-      ${settlements.map((s,i)=>`<tr><td>${i+1}</td><td>${nameOf(s.from_member)}</td><td>${nameOf(s.to_member)}</td><td>${s.notes||'—'}</td><td class="amount">${fmt(s.amount)}</td><td style="white-space:nowrap">${fmtPDF(s.date)}</td></tr>`).join('')}
+      ${settlements.map((s,i)=>`<tr><td>${i+1}</td><td>${esc(nameOf(s.from_member))}</td><td>${esc(nameOf(s.to_member))}</td><td>${esc(s.notes||'—')}</td><td class="amount">${fmt(s.amount)}</td><td style="white-space:nowrap">${fmtPDF(s.date)}</td></tr>`).join('')}
       </table>`;
     })() : ''}
     <script>window.onload=()=>window.print()<\/script></body></html>`);

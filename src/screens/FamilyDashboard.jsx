@@ -220,7 +220,7 @@ export default function FamilyDashboard({ navigate, groupId }) {
         )}
 
         {/* RECENT */}
-        {[...collections].reverse().slice(0,3).map(c => (
+        {collections.slice(0,3).map(c => (
           <div key={c.id} className="entry-item">
             <div className="entry-icon" style={{ background:'var(--green-bg)', borderColor:'var(--green)' }}>💰</div>
             <div className="entry-body">

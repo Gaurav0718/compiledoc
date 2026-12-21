@@ -244,7 +244,7 @@ export function ExpenseListScreen({ navigate, groupId }) {
         {filtered.length===0 && <EmptyState icon="🧾" title="No expenses yet" sub="Add an expense when money is spent" />}
         {filtered.map(e => (
           <EntryCard key={e.id} e={e} isCollection={false} isAdmin={isAdmin} memberMap={memberMap}
-            onEdit={() => setSheet({ item:e })}
+            onEdit={() => setSheet({ item: { ...e, splits: data.splitsMap?.[e.id] || [] } })}
             onDelete={() => handleDelete(e.id)}
           />
         ))}
@@ -321,11 +321,13 @@ export function SettlementScreen({ navigate, groupId }) {
   const [settlements, setSettlements] = useState([]);
   const [balances, setBalances]       = useState([]);
   const [groupName, setGroupName]     = useState('');
+  const [groupType, setGroupType]     = useState('trip');
   const [settled, setSettled]         = useState([]);
 
   useEffect(() => {
     getGroupDataStatic(groupId).then(d => {
         setGroupName(d.group?.name||'');
+        setGroupType(d.group?.type||'trip');
         const bals = calculateBalances(d.members, d.expenses, d.splitsMap, d.collections, d.group?.mode);
         setBalances(bals);
         setSettlements(calculateSettlements(bals));
@@ -336,7 +338,7 @@ export function SettlementScreen({ navigate, groupId }) {
 
   return (
     <div className="screen">
-      <Header title="Settlement" subtitle={`${settlements.length} transactions needed`} onBack={()=>navigate('dashboard',{groupId})} />
+      <Header title="Settlement" subtitle={`${settlements.length} transactions needed`} onBack={()=>navigate(dashRoute(groupType),{groupId})} />
       <div className="content">
         {settlements.length===0 ? (
           <div style={{ textAlign:'center', padding:'56px 20px' }}>

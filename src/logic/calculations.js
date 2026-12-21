@@ -6,7 +6,15 @@ export function calculateBalances(members, expenses, splitsMap, collections, mod
   const map = {};
   members.forEach(m => { map[m.id] = { ...m, paid: 0, share: 0, collected: 0, balance: 0 }; });
   if (mode === 'audit') {
-    collections.forEach(c => { if (c.member_id && map[c.member_id]) map[c.member_id].collected += c.amount; });
+    // Collections are stored by contributor name (there is no member_id
+    // column), so match on name — matching only on member_id meant every
+    // contribution was ignored and everyone showed as owing their full share.
+    const byName = {};
+    [...members].sort((a, b) => (a.active === false) - (b.active === false)).forEach(m => { const k = (m.name || '').toLowerCase().trim(); if (k && !byName[k]) byName[k] = m.id; });
+    collections.forEach(c => {
+      const mid = (c.member_id && map[c.member_id]) ? c.member_id : byName[(c.member_name || '').toLowerCase().trim()];
+      if (mid && map[mid]) map[mid].collected += c.amount;
+    });
   }
   expenses.forEach(e => { if (e.paid_by && map[e.paid_by]) map[e.paid_by].paid += e.amount; });
   expenses.forEach(e => {
@@ -20,8 +28,12 @@ export function calculateBalances(members, expenses, splitsMap, collections, mod
       ids.forEach(mid => { map[mid].share += share; });
     }
   });
+  // Audit settles against the pooled collections. With nothing collected yet
+  // there is no pool — people paid out of pocket — so ignoring `paid` would
+  // show everyone owing their share and nobody getting anything back.
+  const pooled = mode === 'audit' && (collections || []).length > 0;
   Object.values(map).forEach(m => {
-    m.balance = mode === 'audit' ? m.collected - m.share : m.paid - m.share;
+    m.balance = pooled ? m.collected - m.share : m.paid - m.share;
   });
   return Object.values(map);
 }
@@ -63,7 +75,7 @@ export function calculateSettlements(balances) {
   while (ci < creditors.length && di < debtors.length) {
     const c = creditors[ci], d = debtors[di];
     const amt = Math.min(c.rem, d.rem);
-    if (amt > 0.01) txns.push({ from: d.name, to: c.name, amount: Math.round(amt * 100) / 100 });
+    if (amt > 0.01) txns.push({ from: d.name, to: c.name, fromId: d.id, toId: c.id, amount: Math.round(amt * 100) / 100 });
     c.rem -= amt; d.rem -= amt;
     if (c.rem < 0.01) ci++;
     if (d.rem < 0.01) di++;
