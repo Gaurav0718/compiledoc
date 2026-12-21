@@ -170,6 +170,8 @@ create policy "allow_all" on settlements     for all using (true) with check (tr
 
 4. You should see "Success. No rows returned."
 
+> **Security (required):** after creating the tables, also run `supabase/security.sql` in the SQL Editor. It hashes PINs and security answers, hides them from the public key, and adds a 15-minute lockout after 5 wrong PINs.
+
 **Already have an older Supabase project?** Existing installs only need the new block above — run it once in the SQL Editor to add `groups.closed`, `expense_splits`, and `settlements` alongside your existing tables. It's all `if not exists` / `add column if not exists`, so it's safe to run even if some of it already exists.
 
 ### Step 4 · Get your API keys

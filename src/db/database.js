@@ -52,7 +52,9 @@ const withId = {
   exp:    e => e ? { ...e, id: e.expense_id    ?? e.id } : null,
   coll:   c => c ? { ...c, id: c.collection_id ?? c.id } : null,
   log:    l => l ? { ...l, id: l.lid           ?? l.id ?? Math.random() } : null,
-  user:   u => u ? { ...u, uid: u.user_id ?? u.uid, displayName: u.display_name ?? u.displayName } : null,
+  // Never hand PIN/answer material (even hashed) to the session object.
+  user:   u => { if (!u) return null; const { pin_hash, local_pin, security_answer, ...rest } = u;
+                 return { ...rest, uid: u.user_id ?? u.uid, displayName: u.display_name ?? u.displayName }; },
   settle: s => s ? { ...s, id: s.settlement_id  ?? s.id } : null,
 };
 
@@ -72,53 +74,73 @@ export function generateParticipantId(name) {
 }
 
 // ─── AUTH ─────────────────────────────────────────────────────────────────────
+// PINs and security answers are checked server-side by the cd_* functions in
+// supabase/security.sql and are never readable with the public key. Until that
+// SQL has been run, those functions don't exist and we fall back to the old
+// direct-table path so sign-in keeps working either way.
+async function rpc(fn, args) {
+  const { data, error } = await sb(s => s.rpc(fn, args));
+  const missing = !!error && (error.code === 'PGRST202' || /could not find the function/i.test(error.message || ''));
+  if (error && !missing) throw new Error(error.message || 'Something went wrong. Try again.');
+  if (data?.error) throw new Error(data.error);
+  return { data, missing };
+}
+
+// Offline sign-in check: a salted hash kept only on this device, never the PIN.
+async function localPinHash(user_id, pin) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`compiledoc:${user_id}:${pin}`));
+  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function cacheUser(user_id, display_name, pin, extra = {}) {
+  const rec = { user_id, display_name, created_at: extra.created_at || new Date().toISOString(), local_pin: await localPinHash(user_id, pin) };
+  await cache.users.put(rec).catch(() => {});
+  return rec;
+}
+
+const needOnline = (what) => { if (!online()) throw new Error(`Connect to the internet to ${what}.`); };
+
 export async function registerUser({ username, pin, displayName, securityQuestion, securityAnswer }) {
   const user_id = username.toLowerCase().trim();
   if (!user_id) throw new Error('Username is required');
   if (!pin || pin.length !== 4) throw new Error('PIN must be 4 digits');
+  needOnline('create an account');
 
-  const rec = {
-    user_id,
-    display_name:      displayName.trim(),
-    pin_hash:          pin.trim(),
-    security_question: securityQuestion || '',
-    security_answer:   (securityAnswer || '').toLowerCase().trim(),
-    created_at:        new Date().toISOString(),
-  };
-
-  if (online()) {
-    const { data: ex } = await sb(s =>
-      s.from('users').select('user_id').eq('user_id', user_id).maybeSingle()
-    );
+  const { missing } = await rpc('cd_register', {
+    p_user_id: user_id, p_display_name: displayName, p_pin: pin.trim(),
+    p_question: securityQuestion || '', p_answer: securityAnswer || '',
+  });
+  if (missing) {
+    const { data: ex } = await sb(s => s.from('users').select('user_id').eq('user_id', user_id).maybeSingle());
     if (ex) throw new Error('User ID already taken. Try a different name or mobile.');
-    const { error } = await sb(s => s.from('users').insert(rec));
+    const { error } = await sb(s => s.from('users').insert({
+      user_id, display_name: displayName.trim(), pin_hash: pin.trim(),
+      security_question: securityQuestion || '',
+      security_answer: (securityAnswer || '').toLowerCase().trim(),
+    }));
     if (error) throw new Error(error.message);
-  } else {
-    const ex = await cache.users.get(user_id);
-    if (ex) throw new Error('User ID already taken.');
-    await enqueue('users', 'insert', rec);
   }
-  await cache.users.put(rec).catch(() => {});
-  return withId.user(rec);
+  return withId.user(await cacheUser(user_id, displayName.trim(), pin.trim()));
 }
 
 export async function loginUser({ username, pin }) {
   const user_id = username.toLowerCase().trim();
   if (!user_id) throw new Error('Enter your User ID');
+  pin = (pin || '').trim();
 
-  let user = null;
   if (online()) {
-    const { data } = await sb(s =>
-      s.from('users').select('*').eq('user_id', user_id).maybeSingle()
-    );
-    if (data) {
-      await cache.users.put(data).catch(() => {});
-      user = data;
+    const { data, missing } = await rpc('cd_login', { p_user_id: user_id, p_pin: pin });
+    if (!missing) return withId.user(await cacheUser(data.user_id, data.display_name, pin, data));
+    const { data: row } = await sb(s => s.from('users').select('*').eq('user_id', user_id).maybeSingle());
+    if (row) {
+      if (row.pin_hash !== pin) throw new Error('Incorrect PIN');
+      return withId.user(await cacheUser(row.user_id, row.display_name, pin, row));
     }
   }
-  if (!user) user = await cache.users.get(user_id);
+  const user = await cache.users.get(user_id);
   if (!user) throw new Error('User not found. Check your User ID.');
-  if (user.pin_hash !== pin.trim()) throw new Error('Incorrect PIN');
+  const ok = user.local_pin ? user.local_pin === await localPinHash(user_id, pin) : user.pin_hash === pin;
+  if (!ok) throw new Error('Incorrect PIN');
   return withId.user(user);
 }
 
@@ -173,23 +195,18 @@ export async function getSecurityQuestion(username) {
 export async function resetPin({ username, securityAnswer, newPin }) {
   const user_id = username.toLowerCase().trim();
   if (!newPin || newPin.length !== 4) throw new Error('New PIN must be 4 digits');
+  needOnline('reset your PIN');
 
-  let user = null;
-  if (online()) {
-    const { data } = await sb(s =>
-      s.from('users').select('security_answer').eq('user_id', user_id).maybeSingle()
-    );
-    user = data;
+  const { missing } = await rpc('cd_reset_pin', { p_user_id: user_id, p_answer: securityAnswer || '', p_new_pin: newPin });
+  if (missing) {
+    const { data: user } = await sb(s => s.from('users').select('security_answer').eq('user_id', user_id).maybeSingle());
+    if (!user) throw new Error('User not found');
+    if (user.security_answer !== (securityAnswer || '').toLowerCase().trim()) throw new Error('Incorrect answer');
+    const { error } = await sb(s => s.from('users').update({ pin_hash: newPin }).eq('user_id', user_id));
+    if (error) throw new Error(error.message);
   }
-  if (!user) user = await cache.users.get(user_id);
-  if (!user) throw new Error('User not found');
-  if (user.security_answer !== securityAnswer.toLowerCase().trim())
-    throw new Error('Incorrect answer');
-
-  if (online()) {
-    await sb(s => s.from('users').update({ pin_hash: newPin }).eq('user_id', user_id));
-  }
-  await cache.users.where('user_id').equals(user_id).modify({ pin_hash: newPin }).catch(() => {});
+  const cached = await cache.users.get(user_id).catch(() => null);
+  if (cached) await cache.users.put({ ...cached, pin_hash: undefined, local_pin: await localPinHash(user_id, newPin) }).catch(() => {});
 }
 
 // ─── GROUPS ───────────────────────────────────────────────────────────────────
@@ -763,8 +780,6 @@ export async function flushSyncQueue() {
       } else if (item.op === 'delete') {
         const [k, v] = Object.entries(data)[0];
         res = await sb(s => s.from(item.table).delete().eq(k, v));
-      } else if (item.op === 'rename') {
-        res = await renameUserOnline(data.old_user_id, data.new_user_id);
       }
       // Keep failed writes queued for the next attempt instead of dropping them.
       if (res?.error) continue;
@@ -837,29 +852,21 @@ export async function changeUserId({ oldUserId, newUserId, pin }) {
   if (!new_id || new_id.length < 4) throw new Error('User ID must be at least 4 characters');
   if (!/^[a-z0-9_]+$/.test(new_id)) throw new Error('Only lowercase letters, numbers and _ allowed');
 
-  // Verify PIN before allowing change
-  const user = await loginUser({ username: old_id, pin });
-  if (!user) throw new Error('Incorrect PIN');
-
-  if (online()) {
-    // Check new ID not taken
+  needOnline('change your User ID');
+  const { missing } = await rpc('cd_rename_user', { p_old: old_id, p_new: new_id, p_pin: pin });
+  if (missing) {
+    await loginUser({ username: old_id, pin }); // verifies PIN
     const { data: ex } = await sb(s => s.from('users').select('user_id').eq('user_id', new_id).maybeSingle());
     if (ex) throw new Error('This User ID is already taken. Choose another.');
-
     const { error } = await renameUserOnline(old_id, new_id);
     if (error) throw new Error(error.message || 'Could not change User ID. Try again.');
-  } else {
-    // Offline: check local cache
-    const ex = await cache.users.get(new_id);
-    if (ex) throw new Error('This User ID is already taken locally.');
-    await enqueue('users', 'rename', { old_user_id: old_id, new_user_id: new_id });
   }
 
   // Update local cache
   const userData = await cache.users.get(old_id);
   if (userData) {
     await cache.users.delete(old_id).catch(() => {});
-    await cache.users.put({ ...userData, user_id: new_id }).catch(() => {});
+    await cache.users.put({ ...userData, user_id: new_id, local_pin: await localPinHash(new_id, pin) }).catch(() => {});
   }
   await cache.members.where('participant_id').equals(old_id).modify({ participant_id: new_id }).catch(() => {});
   await cache.groups.where('owner_id').equals(old_id).modify({ owner_id: new_id }).catch(() => {});
