@@ -625,7 +625,10 @@ async function _log(group_id, uid, action, entity, changed_by, detail) {
     timestamp:  now,                           // numeric for timeAgo()
     created_at: new Date(now).toISOString(),   // ISO for Supabase ordering
   };
-  if (online()) await sb(s => s.from('audit_logs').insert(rec)).catch(() => {});
+  // audit_logs has no `timestamp` column — sending it made every online
+  // insert fail, so the activity log only ever existed on the local device.
+  const { timestamp, ...row } = rec;
+  if (online()) await sb(s => s.from('audit_logs').insert(row)).catch(() => {});
   await cache.audit_logs.add(rec).catch(() => {});
 }
 
