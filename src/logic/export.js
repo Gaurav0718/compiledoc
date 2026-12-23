@@ -21,7 +21,28 @@ function fmtPDF(d) {
   return `${dd} ${months[dt.getMonth()]} ${dt.getFullYear()}`;
 }
 
-export async function exportXLSX(groupName, collections, expenses, tally, members, settlements) {
+// Paid-by / split-between / per-person details, only when the group tracks who
+// paid (Trip and Split groups). `opts.balances` comes from calculateBalances /
+// calculateSplitwiseBalances, `opts.splitsMap` is expense_id -> [{member_id, share}].
+function breakdown(expenses, members, opts = {}) {
+  const nameOf = (id) => members?.find(m => m.id === id)?.name || '—';
+  const hasPaidBy = !!members?.length && expenses.some(e => e.paid_by && members.some(m => m.id === e.paid_by));
+  const activeCount = (members || []).filter(m => m.active !== false).length;
+  const splitText = (e) => {
+    const sp = opts.splitsMap?.[e.id] || [];
+    if (!sp.length) return activeCount ? `Everyone (${activeCount})` : '—';
+    const equal = sp.every(x => Math.abs(x.share - sp[0].share) < 0.01);
+    if (equal && sp.length === activeCount) return `Everyone (${sp.length})`;
+    return sp.map(x => equal ? nameOf(x.member_id) : `${nameOf(x.member_id)} ${Math.round(x.share * 100) / 100}`).join(', ');
+  };
+  const people = (opts.balances || [])
+    .filter(b => b.active !== false || Math.abs(b.paid) > 0.01 || Math.abs(b.share) > 0.01 || Math.abs(b.balance) > 0.01)
+    .map(b => ({ name: b.name + (b.active === false ? ' (removed)' : ''), paid: b.paid, cost: b.share,
+                 settled: b.balance - (b.paid - b.share), balance: b.balance }));
+  return { nameOf, hasPaidBy, splitText, people, hasSettled: people.some(p => Math.abs(p.settled) > 0.01) };
+}
+
+export async function exportXLSX(groupName, collections, expenses, tally, members, settlements, opts) {
   const XLSX = await import('xlsx');
   const wb = XLSX.utils.book_new();
   const summaryData = [
@@ -47,14 +68,33 @@ export async function exportXLSX(groupName, collections, expenses, tally, member
   ws2['!cols'] = [{ wch:5 },{ wch:25 },{ wch:15 },{ wch:16 },{ wch:30 },{ wch:14 }];
   XLSX.utils.book_append_sheet(wb, ws2, 'Collections');
 
-  const expData = [
+  const bd = breakdown(expenses, members, opts);
+  const expData = bd.hasPaidBy ? [
+    ['#', 'Date', 'Description', 'Category', 'Paid By', 'Split Between', 'Amount (₹)'],
+    ...expenses.map((e,i) => [i+1, fmtXLSX(e.date), e.notes||'', e.category, bd.nameOf(e.paid_by), bd.splitText(e), e.amount]),
+    [],['','','','','','TOTAL', expenses.reduce((s,e)=>s+e.amount,0)]
+  ] : [
     ['#', 'Category', 'Description', 'Amount (₹)', 'Payment Mode', 'Date'],
     ...expenses.map((e,i) => [i+1, e.category, e.notes||'', e.amount, e.payment_mode||'Cash', fmtXLSX(e.date)]),
     [],['','','TOTAL', expenses.reduce((s,e)=>s+e.amount,0),'','']
   ];
   const ws3 = XLSX.utils.aoa_to_sheet(expData);
-  ws3['!cols'] = [{ wch:5 },{ wch:22 },{ wch:35 },{ wch:15 },{ wch:16 },{ wch:14 }];
+  ws3['!cols'] = bd.hasPaidBy
+    ? [{ wch:5 },{ wch:12 },{ wch:30 },{ wch:16 },{ wch:18 },{ wch:40 },{ wch:14 }]
+    : [{ wch:5 },{ wch:22 },{ wch:35 },{ wch:15 },{ wch:16 },{ wch:14 }];
   XLSX.utils.book_append_sheet(wb, ws3, 'Expenses');
+
+  if (bd.people.length) {
+    const r2 = (n) => Math.round(n * 100) / 100;
+    const pData = [
+      ['Name', 'Paid (₹)', 'Cost / Share (₹)', ...(bd.hasSettled ? ['Settled (₹)'] : []), 'Balance (₹)', 'Status'],
+      ...bd.people.map(p => [p.name, r2(p.paid), r2(p.cost), ...(bd.hasSettled ? [r2(p.settled)] : []), r2(p.balance),
+        p.balance > 0.5 ? 'gets back' : p.balance < -0.5 ? 'owes' : 'settled']),
+    ];
+    const ws5 = XLSX.utils.aoa_to_sheet(pData);
+    ws5['!cols'] = [{ wch:22 },{ wch:14 },{ wch:16 },{ wch:14 },{ wch:14 },{ wch:12 }];
+    XLSX.utils.book_append_sheet(wb, ws5, 'Per Person');
+  }
 
   if (members?.length) {
     const mData = [['#','Name','Role'], ...members.map((m,i)=>[i+1,m.name,m.role])];
@@ -78,13 +118,15 @@ export async function exportXLSX(groupName, collections, expenses, tally, member
 // (group/member names, notes) must be escaped or it runs as live HTML/script.
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, ch => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[ch]));
 
-export function exportPDF(groupName, collections, expenses, tally, members, settlements) {
+export function exportPDF(groupName, collections, expenses, tally, members, settlements, opts) {
   const hasCollections = collections.length > 0;
+  const bd = breakdown(expenses, members, opts);
+  const owe = opts?.settleTxns || [];
   const fmt = (n) => `Rs. ${Number(n).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
   const date = fmtPDF(new Date().toISOString().split('T')[0]) + ' ' + new Date().toLocaleTimeString('en-IN', {hour:'2-digit',minute:'2-digit'});
   const win = window.open('', '_blank');
   if (!win) return;
-  win.document.write(`<!DOCTYPE html><html><head>
+  win.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8">
     <title>${esc(groupName)} – CompileDoc Report</title>
     <style>
       body{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display',sans-serif;font-size:13px;padding:32px;color:#111;line-height:1.6}
@@ -101,6 +143,9 @@ export function exportPDF(groupName, collections, expenses, tally, members, sett
       .box .value{font-size:20px;font-weight:700;margin-top:4px}
       .deficit{color:#c0392b}.surplus{color:#27ae60}
       h2{font-size:14px;margin:24px 0 8px;border-bottom:2px solid #333;padding-bottom:4px}
+      .muted{color:#888;font-size:11px}.small{font-size:11px;color:#444}
+      .pos{color:#27ae60}.neg{color:#c0392b}
+      tr{page-break-inside:avoid}
       @media print{body{padding:16px}}
     </style></head><body>
     <h1>CompileDoc – Financial Report</h1>
@@ -116,10 +161,20 @@ export function exportPDF(groupName, collections, expenses, tally, members, sett
     <tr class="total-row"><td colspan="4">TOTAL</td><td class="amount">${fmt(tally.totalCollected)}</td><td></td></tr></table>` : `<div class="summary">
       <div class="box"><div class="label">Total Expenses</div><div class="value">${fmt(tally.totalExpenses)}</div></div>
     </div>`}
+    ${bd.people.length ? `<h2>Per Person</h2>
+    <table><tr><th>Name</th><th class="amount">Paid</th><th class="amount">Cost (share)</th>${bd.hasSettled ? '<th class="amount">Settled</th>' : ''}<th class="amount">Balance</th></tr>
+    ${bd.people.map(p => `<tr><td>${esc(p.name)}</td><td class="amount">${fmt(p.paid)}</td><td class="amount">${fmt(p.cost)}</td>${bd.hasSettled ? `<td class="amount">${fmt(p.settled)}</td>` : ''}<td class="amount ${p.balance>0.5?'pos':p.balance<-0.5?'neg':''}">${p.balance>0.5?'gets back '+fmt(p.balance):p.balance<-0.5?'owes '+fmt(-p.balance):'settled'}</td></tr>`).join('')}
+    <tr class="total-row"><td>TOTAL</td><td class="amount">${fmt(bd.people.reduce((s,p)=>s+p.paid,0))}</td><td class="amount">${fmt(bd.people.reduce((s,p)=>s+p.cost,0))}</td>${bd.hasSettled ? '<td></td>' : ''}<td></td></tr></table>
+    <div class="muted">Cost = that person's share of every expense they were part of. Balance = Paid − Cost${bd.hasSettled ? ' + settle-ups' : ''}.</div>` : ''}
+    ${owe.length ? `<h2>Who Owes Whom</h2>
+    <table><tr><th>From</th><th>To</th><th class="amount">Amount</th></tr>
+    ${owe.map(t => `<tr><td>${esc(t.from)}</td><td>${esc(t.to)}</td><td class="amount">${fmt(t.amount)}</td></tr>`).join('')}</table>` : ''}
     <h2>Expenses (${expenses.length} entries)</h2>
-    <table><tr><th>#</th><th>Category</th><th>Payment</th><th>Description</th><th class="amount">Amount</th><th>Date</th></tr>
+    ${bd.hasPaidBy ? `<table><tr><th>#</th><th>Date</th><th>Description</th><th>Paid By</th><th>Split Between</th><th class="amount">Amount</th></tr>
+    ${expenses.map((e,i)=>`<tr><td>${i+1}</td><td style="white-space:nowrap">${fmtPDF(e.date)}</td><td>${esc(e.notes||e.category)}${e.notes ? `<div class="muted">${esc(e.category)}</div>` : ''}</td><td><strong>${esc(bd.nameOf(e.paid_by))}</strong></td><td class="small">${esc(bd.splitText(e))}</td><td class="amount">${fmt(e.amount)}</td></tr>`).join('')}
+    <tr class="total-row"><td colspan="5">TOTAL</td><td class="amount">${fmt(tally.totalExpenses)}</td></tr></table>` : `<table><tr><th>#</th><th>Category</th><th>Payment</th><th>Description</th><th class="amount">Amount</th><th>Date</th></tr>
     ${expenses.map((e,i)=>`<tr><td>${i+1}</td><td>${esc(e.category)}</td><td>${esc(e.payment_mode||'Cash')}</td><td>${esc(e.notes||'—')}</td><td class="amount">${fmt(e.amount)}</td><td style="white-space:nowrap">${fmtPDF(e.date)}</td></tr>`).join('')}
-    <tr class="total-row"><td colspan="4">TOTAL</td><td class="amount">${fmt(tally.totalExpenses)}</td><td></td></tr></table>
+    <tr class="total-row"><td colspan="4">TOTAL</td><td class="amount">${fmt(tally.totalExpenses)}</td><td></td></tr></table>`}
     ${settlements?.length ? (() => {
       const nameOf = (id) => members?.find(m=>m.id===id)?.name || id;
       return `<h2>Settlements (${settlements.length} entries)</h2>

@@ -174,11 +174,17 @@ export default function SplitwiseDashboard({ navigate, groupId }) {
             </div>
           </div>
           <div className="tally-rows">
-            {balances.map(m => (
+            {balances.filter(m => m.active !== false || Math.abs(m.paid) > 0.01 || Math.abs(m.share) > 0.01 || Math.abs(m.balance) > 0.01).map(m => (
               <div key={m.id} className="tally-row">
                 <span className="tally-label" style={{ display:'flex', alignItems:'center', gap:6 }}>
-                  <div className="avatar avatar-xs">{m.name[0].toUpperCase()}</div> {m.name}
-                  {m.active === false && <span style={{ fontSize:10, color:'var(--text3)' }}>(removed)</span>}
+                  <div className="avatar avatar-xs">{m.name[0].toUpperCase()}</div>
+                  <span>
+                    {m.name}
+                    {m.active === false && <span style={{ fontSize:10, color:'var(--text3)' }}> (removed)</span>}
+                    <div style={{ fontSize:11, color:'var(--text3)', fontWeight:400 }}>
+                      Cost {fmt(m.share)} · Paid {fmt(m.paid)}
+                    </div>
+                  </span>
                 </span>
                 <span style={{ textAlign:'right' }}>
                   <span className={`tally-value ${m.balance>.5?'text-green':m.balance<-.5?'text-red':''}`}>
@@ -226,8 +232,8 @@ export default function SplitwiseDashboard({ navigate, groupId }) {
           <button className="btn btn-action" onClick={() => setSheet('new')}><Plus size={16}/> Add Expense</button>
         )}
         <div className="btn-row-3">
-          <button className="btn btn-action" onClick={() => exportXLSX(group.name, [], expenses, { totalCollected:0, totalExpenses:totalSpent, balance:0 }, members, settlements)}><Download size={14}/> Excel</button>
-          <button className="btn btn-action" onClick={() => exportPDF(group.name, [], expenses, { totalCollected:0, totalExpenses:totalSpent, balance:0, isDeficit:false }, members, settlements)}><FileText size={14}/> PDF</button>
+          <button className="btn btn-action" onClick={() => exportXLSX(group.name, [], expenses, { totalCollected:0, totalExpenses:totalSpent, balance:0 }, members, settlements, { splitsMap: data.splitsMap, balances })}><Download size={14}/> Excel</button>
+          <button className="btn btn-action" onClick={() => exportPDF(group.name, [], expenses, { totalCollected:0, totalExpenses:totalSpent, balance:0, isDeficit:false }, members, settlements, { splitsMap: data.splitsMap, balances, settleTxns })}><FileText size={14}/> PDF</button>
           <button className="btn btn-action" onClick={() => navigate('activityLog', { groupId })}>Activity</button>
         </div>
 

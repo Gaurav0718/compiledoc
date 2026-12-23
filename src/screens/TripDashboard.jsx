@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { getGroupData, addExpense, addCollection, updateExpense, deleteExpense, checkIsAdmin } from '../db/database';
-import { calculateBalances, getCategoryTotals, getFamilyTally } from '../logic/calculations';
+import { calculateBalances, calculateSettlements, getCategoryTotals, getFamilyTally } from '../logic/calculations';
 import { exportXLSX, exportPDF } from '../logic/export';
 import { Header, fmt, fmtDate, PaymentBadge, EmptyState } from '../components/ui';
 import TransactionForm from '../components/TransactionForm';
@@ -141,8 +141,8 @@ export default function TripDashboard({ navigate, groupId }) {
               <button className="btn btn-action" onClick={() => setSheet('new')}><Plus size={16}/> Add Expense</button>
             )}
             <div className="btn-row">
-              <button className="btn btn-action" onClick={() => exportXLSX(group.name,data.collections,expenses,tally,members)}><Download size={14}/> Excel</button>
-              <button className="btn btn-action" onClick={() => exportPDF(group.name,data.collections,expenses,tally)}><FileText size={14}/> PDF</button>
+              <button className="btn btn-action" onClick={() => exportXLSX(group.name,data.collections,expenses,tally,members,[],{ splitsMap: data.splitsMap, balances })}><Download size={14}/> Excel</button>
+              <button className="btn btn-action" onClick={() => exportPDF(group.name,data.collections,expenses,tally,members,[],{ splitsMap: data.splitsMap, balances, settleTxns: calculateSettlements(balances) })}><FileText size={14}/> PDF</button>
             </div>
           </>
         ) : (
